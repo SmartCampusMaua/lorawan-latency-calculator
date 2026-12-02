@@ -9,7 +9,11 @@ applicationID: a7d603f2-3de4-4516-82f5-3323a3a80467
 # e.g. "au915_0" in "au915_0/gateway/<gatewayEUI>/event/up".
 gatewayTopicPrefix: au915_0
 
+# Stop conditions: whichever is reached first ends the run. Set either one
+# to 0 to disable it and rely solely on the other (at least one must be > 0).
 durationMinutes: 30
+packetCount: 0
+
 outputFile: latency-report.txt
 
 networkServer:

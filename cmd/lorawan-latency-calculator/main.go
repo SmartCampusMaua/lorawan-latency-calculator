@@ -33,7 +33,8 @@ func run() error {
 		configPath   = flag.String("config", "config.yaml", "path to YAML config file (missing file falls back to defaults/flags)")
 		devEUI       = flag.String("dev-eui", "", "device EUI to measure (overrides config)")
 		gatewayEUI   = flag.String("gateway-eui", "", "gateway EUI to measure (overrides config)")
-		duration     = flag.Float64("duration", 0, "how long to run, in minutes (overrides config)")
+		duration     = flag.Float64("duration", -1, "how long to run, in minutes (overrides config; stops the run when reached; use 0 to disable this stop condition)")
+		packets      = flag.Int("packets", -1, "stop once this many complete uplinks have been measured (overrides config; whichever of -duration/-packets is reached first wins; use 0 to disable this stop condition)")
 		output       = flag.String("output", "", "path to write the latency report to (overrides config)")
 		endUserTopic = flag.String("end-user-topic", "", "topic on the end-user broker to subscribe to (overrides config)")
 	)
@@ -49,8 +50,11 @@ func run() error {
 	if *gatewayEUI != "" {
 		cfg.GatewayEUI = *gatewayEUI
 	}
-	if *duration > 0 {
+	if *duration >= 0 {
 		cfg.DurationMinutes = *duration
+	}
+	if *packets >= 0 {
+		cfg.PacketCount = *packets
 	}
 	if *output != "" {
 		cfg.OutputFile = *output
@@ -74,10 +78,20 @@ func runSession(cfg config.Config) error {
 	defer reportFile.Close()
 
 	reporter := latency.NewReporter(reportFile)
-	collector := latency.NewCollector(cfg.DevEUI, reporter)
+	sink := latency.NewCountingSink(reporter, cfg.PacketCount)
+	collector := latency.NewCollector(cfg.DevEUI, sink)
 
 	gatewayTopic := cfg.GatewayTopic()
 	appTopic := cfg.ApplicationTopic()
+
+	plannedDuration := "unlimited"
+	if d := cfg.Duration(); d > 0 {
+		plannedDuration = d.String()
+	}
+	packetCountLimit := "unlimited"
+	if cfg.PacketCount > 0 {
+		packetCountLimit = fmt.Sprintf("%d", cfg.PacketCount)
+	}
 
 	startedAt := time.Now()
 	reporter.WriteHeader(map[string]string{
@@ -90,12 +104,13 @@ func runSession(cfg config.Config) error {
 		"endUserBroker":       cfg.EndUser.Addr(),
 		"endUserTopic":        cfg.EndUser.Topic,
 		"startedAt":           startedAt.Format(time.RFC3339),
-		"plannedDuration":     cfg.Duration().String(),
+		"plannedDuration":     plannedDuration,
+		"packetCountLimit":    packetCountLimit,
 	}, []string{
 		"devEUI", "gatewayEUI", "applicationID",
 		"networkServerBroker", "gatewayTopic", "applicationTopic",
 		"endUserBroker", "endUserTopic",
-		"startedAt", "plannedDuration",
+		"startedAt", "plannedDuration", "packetCountLimit",
 	})
 
 	nsClient, err := mqttclient.Connect(cfg.NetworkServer, "lorawan-latency-ns")
@@ -134,10 +149,17 @@ func runSession(cfg config.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	log.Printf("running for %s (Ctrl+C to stop early)", cfg.Duration())
+	var timeout <-chan time.Time
+	if d := cfg.Duration(); d > 0 {
+		timeout = time.After(d)
+	}
+
+	log.Printf("running until duration=%s or packetCount=%s is reached (Ctrl+C to stop early)", plannedDuration, packetCountLimit)
 	select {
-	case <-time.After(cfg.Duration()):
+	case <-timeout:
 		log.Printf("duration elapsed, stopping")
+	case <-sink.Done():
+		log.Printf("packet count limit (%d) reached, stopping", cfg.PacketCount)
 	case <-ctx.Done():
 		log.Printf("interrupted, stopping")
 	}

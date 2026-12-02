@@ -100,6 +100,7 @@ gatewayEUI: f803320354bd0000
 applicationID: a7d603f2-3de4-4516-82f5-3323a3a80467
 gatewayTopicPrefix: au915_0
 durationMinutes: 30
+packetCount: 0
 outputFile: latency-report.txt
 
 networkServer:
@@ -115,18 +116,41 @@ endUser:
 If a broker needs credentials, add `username`/`password` under
 `networkServer` or `endUser`.
 
+### Stopping the run: by time, by packet count, or both
+
+`durationMinutes` and `packetCount` are both stop conditions — whichever is
+reached first ends the run:
+
+- **By time only** (default): leave `packetCount: 0`, set `durationMinutes`
+  to however many minutes you want to run.
+- **By packet count only**: set `durationMinutes: 0` in `config.yaml` and
+  `packetCount` to the number of complete uplinks you want measured (a
+  "packet" here means one uplink that made it all the way through — gateway
+  reception, both networkserver2 topics, and the end-user topic).
+- **Both**: set both > 0; the run stops on whichever happens first (useful
+  as a safety net — e.g. "stop after 100 packets, but no later than 60
+  minutes regardless").
+
+At least one of the two must be > 0.
+
 ## Run
 
 Grab the binary that matches the machine you're running on from `dist/`
 (after running `scripts/build.sh`, see above) and run it directly — no
 install step needed.
 
-**Linux / macOS**, run for 30 minutes with the defaults:
+**Linux / macOS**, run for 30 minutes:
 
 ```sh
 ./dist/lorawan-latency-calculator_v0.1.0_linux_amd64 -duration 30
 # or, on Apple Silicon:
 ./dist/lorawan-latency-calculator_v0.1.0_darwin_arm64 -duration 30
+```
+
+Or stop after exactly 100 complete uplinks instead of by time:
+
+```sh
+./dist/lorawan-latency-calculator_v0.1.0_linux_amd64 -duration 0 -packets 100
 ```
 
 **Windows** (PowerShell or cmd.exe):
@@ -160,11 +184,12 @@ Flags always override whatever is in the config file. Available flags:
 | `-dev-eui` | `devEUI` | — |
 | `-gateway-eui` | `gatewayEUI` | — |
 | `-end-user-topic` | `endUser.topic` | — |
-| `-duration` | `durationMinutes` | — |
+| `-duration` | `durationMinutes`; `0` disables this stop condition | not set (config value used) |
+| `-packets` | `packetCount`; `0` disables this stop condition | not set (config value used) |
 | `-output` | `outputFile` | — |
 
-The tool runs for the configured duration (or until you press Ctrl+C), then
-writes the report and exits.
+The tool runs until a stop condition is reached (duration elapsed, packet
+count reached, or Ctrl+C), then writes the report and exits.
 
 ## Report
 

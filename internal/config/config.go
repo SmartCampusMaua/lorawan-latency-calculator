@@ -34,8 +34,14 @@ type Config struct {
 	// "au915_0/gateway/<gatewayEUI>/event/up".
 	GatewayTopicPrefix string `yaml:"gatewayTopicPrefix"`
 
+	// DurationMinutes and PacketCount are both stop conditions for the run;
+	// whichever is reached first wins. Either may be set to 0 to disable it
+	// (leaving the other as the sole stop condition). At least one must be
+	// > 0.
 	DurationMinutes float64 `yaml:"durationMinutes"`
-	OutputFile      string  `yaml:"outputFile"`
+	PacketCount     int     `yaml:"packetCount"`
+
+	OutputFile string `yaml:"outputFile"`
 
 	// NetworkServer is the ChirpStack MQTT broker. It is subscribed to twice:
 	// once for the raw gateway uplink event, once for the decoded
@@ -121,8 +127,12 @@ func (c Config) Validate() error {
 		return fmt.Errorf("endUser.host is required")
 	case c.EndUser.Topic == "":
 		return fmt.Errorf("endUser.topic is required (the topic the final application subscribes to on %s)", c.EndUser.Host)
-	case c.DurationMinutes <= 0:
-		return fmt.Errorf("durationMinutes must be > 0")
+	case c.DurationMinutes < 0:
+		return fmt.Errorf("durationMinutes must be >= 0")
+	case c.PacketCount < 0:
+		return fmt.Errorf("packetCount must be >= 0")
+	case c.DurationMinutes <= 0 && c.PacketCount <= 0:
+		return fmt.Errorf("at least one of durationMinutes or packetCount must be > 0")
 	case c.OutputFile == "":
 		return fmt.Errorf("outputFile is required")
 	}
