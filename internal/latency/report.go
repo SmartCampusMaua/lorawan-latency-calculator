@@ -3,38 +3,56 @@ package latency
 import (
 	"fmt"
 	"io"
-	"text/tabwriter"
 	"time"
 )
 
-const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
+// DisplayLocation is the timezone every timestamp in the report is
+// rendered in, regardless of the timezone the underlying clock (the
+// measuring machine, or a timestamp embedded in a payload) used. Brazil
+// has not observed DST since 2019, so São Paulo time is a fixed UTC-3
+// offset.
+var DisplayLocation = time.FixedZone("America/Sao_Paulo", -3*60*60)
 
-// Reporter implements Sink by streaming each record to a text report as it
-// completes, and prints summary statistics once the run ends.
+const timeLayout = "2006-01-02 15:04:05.000000000 -0700"
+
+// Reporter implements Sink by streaming each record to a Markdown report as
+// it completes, and appends summary statistics once the run ends.
 type Reporter struct {
-	w    *tabwriter.Writer
+	w    io.Writer
 	rows []*Record
 }
 
 func NewReporter(w io.Writer) *Reporter {
-	return &Reporter{w: tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)}
+	return &Reporter{w: w}
 }
 
-// WriteHeader writes the run metadata and the column header for the row
-// table that follows.
+// WriteHeader writes the report title and run metadata, followed by the
+// column header of the per-uplink table that follows.
 func (r *Reporter) WriteHeader(meta map[string]string, keys []string) {
+	fmt.Fprintln(r.w, "# LoRaWAN Latency Report")
+	fmt.Fprintln(r.w)
+	fmt.Fprintf(r.w, "All timestamps are shown in %s.\n", DisplayLocation)
+	fmt.Fprintln(r.w)
 	for _, k := range keys {
-		fmt.Fprintf(r.w, "%s: %s\n", k, meta[k])
+		fmt.Fprintf(r.w, "- **%s:** %s\n", k, meta[k])
 	}
 	fmt.Fprintln(r.w)
-	fmt.Fprintln(r.w, "seq\tfCnt\tgatewayRx\tgatewayTopicArrival\tappProcessed\tappTopicArrival\tendUserArrival\tL1_gw->gwTopic(ns)\tL2_gw->appProcessed(ns)\tL3_appProcessed->appTopic(ns)\tL4_appTopic->endUser(ns)\ttotal_gw->endUser(ns)")
-	r.w.Flush()
+	fmt.Fprintln(r.w, "## Per-uplink measurements")
+	fmt.Fprintln(r.w)
+	fmt.Fprintln(r.w, "| Seq | FCnt | Gateway Rx | Gateway Topic Arrival | App Processed | App Topic Arrival | End User Arrival | L1 gw→gwTopic (ns) | L2 gw→appProcessed (ns) | L3 appProcessed→appTopic (ns) | L4 appTopic→endUser (ns) | Total gw→endUser (ns) | Order |")
+	fmt.Fprintln(r.w, "|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 }
 
 func (r *Reporter) Emit(rec *Record) {
 	r.rows = append(r.rows, rec)
 
-	fmt.Fprintf(r.w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+	orderOK, orderDetail := rec.CheckOrder()
+	order := "OK"
+	if !orderOK {
+		order = "OUT OF ORDER: " + orderDetail
+	}
+
+	fmt.Fprintf(r.w, "| %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n",
 		rec.Seq,
 		fcntStr(rec.FCnt),
 		timeStr(rec.GatewayRxTime),
@@ -47,23 +65,30 @@ func (r *Reporter) Emit(rec *Record) {
 		durStr(rec.AppProcessedToTopic()),
 		durStr(rec.AppTopicToEndUser()),
 		durStr(rec.EndToEnd()),
+		order,
 	)
-	r.w.Flush()
 }
 
 // WriteSummary writes aggregate statistics computed over fully-complete
-// records only.
+// records, plus a count of any ordering anomalies found.
 func (r *Reporter) WriteSummary() {
 	fmt.Fprintln(r.w)
-	fmt.Fprintf(r.w, "total records observed: %d\n", len(r.rows))
+	fmt.Fprintln(r.w, "## Summary")
+	fmt.Fprintln(r.w)
 
 	complete := make([]*Record, 0, len(r.rows))
+	outOfOrder := 0
 	for _, rec := range r.rows {
 		if rec.Complete() {
 			complete = append(complete, rec)
 		}
+		if ok, _ := rec.CheckOrder(); !ok {
+			outOfOrder++
+		}
 	}
-	fmt.Fprintf(r.w, "complete records (all 5 timestamps present): %d\n", len(complete))
+	fmt.Fprintf(r.w, "- **Total records observed:** %d\n", len(r.rows))
+	fmt.Fprintf(r.w, "- **Complete records (all 5 timestamps present):** %d\n", len(complete))
+	fmt.Fprintf(r.w, "- **Records with ordering anomalies:** %d\n", outOfOrder)
 	fmt.Fprintln(r.w)
 
 	type segment struct {
@@ -71,14 +96,15 @@ func (r *Reporter) WriteSummary() {
 		get  func(*Record) (time.Duration, bool)
 	}
 	segments := []segment{
-		{"L1 gateway-rx -> gateway-topic-arrival", (*Record).GatewayToTopic},
-		{"L2 gateway-rx -> app-processed", (*Record).GatewayToAppProcessed},
-		{"L3 app-processed -> app-topic-arrival", (*Record).AppProcessedToTopic},
-		{"L4 app-topic-arrival -> end-user-arrival", (*Record).AppTopicToEndUser},
-		{"total gateway-rx -> end-user-arrival", (*Record).EndToEnd},
+		{"L1 gateway-rx → gateway-topic-arrival", (*Record).GatewayToTopic},
+		{"L2 gateway-rx → app-processed", (*Record).GatewayToAppProcessed},
+		{"L3 app-processed → app-topic-arrival", (*Record).AppProcessedToTopic},
+		{"L4 app-topic-arrival → end-user-arrival", (*Record).AppTopicToEndUser},
+		{"total gateway-rx → end-user-arrival", (*Record).EndToEnd},
 	}
 
-	fmt.Fprintln(r.w, "segment\tcount\tmin(ns)\tavg(ns)\tmax(ns)")
+	fmt.Fprintln(r.w, "| Segment | Count | Min (ns) | Avg (ns) | Max (ns) |")
+	fmt.Fprintln(r.w, "|---|---|---|---|---|")
 	for _, seg := range segments {
 		var n int
 		var sum, min, max time.Duration
@@ -97,20 +123,19 @@ func (r *Reporter) WriteSummary() {
 			n++
 		}
 		if n == 0 {
-			fmt.Fprintf(r.w, "%s\t0\t-\t-\t-\n", seg.name)
+			fmt.Fprintf(r.w, "| %s | 0 | - | - | - |\n", seg.name)
 			continue
 		}
 		avg := sum / time.Duration(n)
-		fmt.Fprintf(r.w, "%s\t%d\t%d\t%d\t%d\n", seg.name, n, min.Nanoseconds(), avg.Nanoseconds(), max.Nanoseconds())
+		fmt.Fprintf(r.w, "| %s | %d | %d | %d | %d |\n", seg.name, n, min.Nanoseconds(), avg.Nanoseconds(), max.Nanoseconds())
 	}
-	r.w.Flush()
 }
 
 func timeStr(t time.Time) string {
 	if t.IsZero() {
 		return "N/A"
 	}
-	return t.Format(timeLayout)
+	return t.In(DisplayLocation).Format(timeLayout)
 }
 
 func durStr(d time.Duration, ok bool) string {

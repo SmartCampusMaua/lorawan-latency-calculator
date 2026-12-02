@@ -14,7 +14,7 @@ gatewayTopicPrefix: au915_0
 durationMinutes: 30
 packetCount: 0
 
-outputFile: latency-report.txt
+outputFile: latency-report.md
 
 networkServer:
   host: networkserver2.maua.br

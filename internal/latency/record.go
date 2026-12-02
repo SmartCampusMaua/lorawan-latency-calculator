@@ -4,7 +4,10 @@
 // each topic can be paired strictly in arrival order.
 package latency
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Record holds the timestamps for one uplink as it moves through the chain:
 //
@@ -68,4 +71,51 @@ func diff(end, start time.Time) (time.Duration, bool) {
 		return 0, false
 	}
 	return end.Sub(start), true
+}
+
+// orderedStages lists the causal chain a well-formed record should follow:
+// each stage should not time-stamp before the one preceding it. Gaps
+// (zero timestamps) are skipped rather than flagged. A violation usually
+// means clock skew between the machines involved rather than a real
+// causality break.
+var orderedStages = []struct {
+	name string
+	get  func(*Record) time.Time
+}{
+	{"gatewayRx", func(r *Record) time.Time { return r.GatewayRxTime }},
+	{"appProcessed", func(r *Record) time.Time { return r.AppProcessedTime }},
+	{"appTopicArrival", func(r *Record) time.Time { return r.AppTopicArrival }},
+	{"endUserArrival", func(r *Record) time.Time { return r.EndUserArrival }},
+}
+
+// CheckOrder reports whether this record's timestamps are monotonically
+// non-decreasing along the causal chain gatewayRx -> appProcessed ->
+// appTopicArrival -> endUserArrival. GatewayTopicArrival is a side
+// measurement off gatewayRx (not part of this chain) and is checked
+// separately. ok is true when no violation was found (including when there
+// isn't enough data to check). detail describes any violation found.
+func (r *Record) CheckOrder() (ok bool, detail string) {
+	var problems []string
+
+	var prevName string
+	var prev time.Time
+	for _, stage := range orderedStages {
+		t := stage.get(r)
+		if t.IsZero() {
+			continue
+		}
+		if !prev.IsZero() && t.Before(prev) {
+			problems = append(problems, prevName+" -> "+stage.name)
+		}
+		prev, prevName = t, stage.name
+	}
+
+	if !r.GatewayRxTime.IsZero() && !r.GatewayTopicArrival.IsZero() && r.GatewayTopicArrival.Before(r.GatewayRxTime) {
+		problems = append(problems, "gatewayRx -> gatewayTopicArrival")
+	}
+
+	if len(problems) == 0 {
+		return true, ""
+	}
+	return false, strings.Join(problems, ", ")
 }

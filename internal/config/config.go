@@ -63,7 +63,7 @@ func Default() Config {
 	c.ApplicationID = "a7d603f2-3de4-4516-82f5-3323a3a80467"
 	c.GatewayTopicPrefix = "au915_0"
 	c.DurationMinutes = 30
-	c.OutputFile = "latency-report.txt"
+	c.OutputFile = "latency-report.md"
 	c.NetworkServer.Host = "networkserver2.maua.br"
 	c.NetworkServer.Port = 1883
 	c.EndUser.Host = "mqtt.maua.br"

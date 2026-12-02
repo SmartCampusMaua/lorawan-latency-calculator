@@ -103,7 +103,7 @@ func runSession(cfg config.Config) error {
 		"applicationTopic":    appTopic,
 		"endUserBroker":       cfg.EndUser.Addr(),
 		"endUserTopic":        cfg.EndUser.Topic,
-		"startedAt":           startedAt.Format(time.RFC3339),
+		"startedAt":           startedAt.In(latency.DisplayLocation).Format(time.RFC3339),
 		"plannedDuration":     plannedDuration,
 		"packetCountLimit":    packetCountLimit,
 	}, []string{

@@ -1,3 +1,4 @@
 /dist/
 config.yaml
 *.txt
+latency-report*.md

@@ -101,7 +101,7 @@ applicationID: a7d603f2-3de4-4516-82f5-3323a3a80467
 gatewayTopicPrefix: au915_0
 durationMinutes: 30
 packetCount: 0
-outputFile: latency-report.txt
+outputFile: latency-report.md
 
 networkServer:
   host: networkserver2.maua.br
@@ -173,7 +173,7 @@ Or skip the config file entirely and pass everything as flags:
   -gateway-eui f803320354bd0000 \
   -end-user-topic "device/f8033201000385fa/telemetry" \
   -duration 30 \
-  -output latency-report.txt
+  -output latency-report.md
 ```
 
 Flags always override whatever is in the config file. Available flags:
@@ -193,18 +193,43 @@ count reached, or Ctrl+C), then writes the report and exits.
 
 ## Report
 
-The report is a plain text file (tab-aligned table) with:
+The report is a Markdown file (`.md`) so the tables render cleanly in
+GitHub, VS Code's preview, or any Markdown viewer, while still being plain
+text if you just want to grep it. It has three parts:
 
-- Run metadata: devEUI, gatewayEUI, applicationID, brokers/topics used, start
-  time, planned duration.
-- One row per uplink observed, with all five timestamps (RFC3339 with
-  nanosecond precision) and the four latency segments plus the end-to-end
-  total, all in nanoseconds.
-- A summary section with count, min, average, and max for each segment,
-  computed over fully-complete records (any uplink still missing a later
-  stage when the run ends — e.g. it never reached the end-user topic — is
-  still listed in the row table with `N/A` for the missing fields, but
-  excluded from the summary averages).
+- **Run metadata**: devEUI, gatewayEUI, applicationID, brokers/topics used,
+  start time, planned duration/packet limit.
+- **One row per uplink observed**, with all five timestamps and the four
+  latency segments plus the end-to-end total, all in nanoseconds. Any uplink
+  still missing a later stage when the run ends (e.g. it never reached the
+  end-user topic) is listed with `N/A` for the missing fields, excluded
+  from the summary averages.
+- **A summary table**: count, min, average, and max for each segment,
+  computed over fully-complete records, plus a count of records flagged
+  with an ordering anomaly (see below).
+
+### Timezone
+
+Every timestamp in the report — whether it came from this machine's clock
+(the topic 1 and end-user arrival times) or was parsed out of a payload
+(`rxInfo[0].nsTime`, `time`) — is converted to a fixed `America/Sao_Paulo`
+(UTC-3) offset before being printed, so all five columns are always
+directly comparable at a glance regardless of what timezone the source
+clock was in. This only affects display: the latency math is always done
+on the underlying instants, never on the formatted strings.
+
+### Ordering check
+
+Each row's **Order** column sanity-checks that the record's timestamps
+move forward through the causal chain
+`gatewayRx → appProcessed → appTopicArrival → endUserArrival`
+(plus `gatewayRx → gatewayTopicArrival`). It reads `OK` normally; if any
+stage timestamps earlier than the one before it, it reads
+`OUT OF ORDER: <stage> -> <stage>` naming the violated step. This almost
+always means clock skew between the machines involved (the network server,
+the broker hosts, and the machine running this tool) rather than a real
+causality break — worth checking NTP sync on those hosts if you see it
+often.
 
 ## Notes on assumptions
 
