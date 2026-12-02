@@ -26,12 +26,27 @@ func NewReporter(w io.Writer) *Reporter {
 	return &Reporter{w: w}
 }
 
-// WriteHeader writes the report title and run metadata, followed by the
-// column header of the per-uplink table that follows.
+// WriteHeader writes the report title, an explanation of the two clock
+// domains involved and why some timestamps are estimated, the run
+// metadata, and the column header of the per-uplink table that follows.
 func (r *Reporter) WriteHeader(meta map[string]string, keys []string) {
 	fmt.Fprintln(r.w, "# LoRaWAN Latency Report")
 	fmt.Fprintln(r.w)
 	fmt.Fprintf(r.w, "All timestamps are shown in %s.\n", DisplayLocation)
+	fmt.Fprintln(r.w)
+	fmt.Fprintln(r.w, "**Clock domains:** `rxInfo[0].nsTime` and the application event's `time`")
+	fmt.Fprintln(r.w, "field (the \"NS\" columns below) are both stamped by the network server's")
+	fmt.Fprintln(r.w, "own clock. The gateway-topic, application-topic, and end-user arrival")
+	fmt.Fprintln(r.w, "timestamps (the \"local\" columns) are all stamped by this machine's clock,")
+	fmt.Fprintln(r.w, "in this single process, while subscribed to all three topics in parallel —")
+	fmt.Fprintln(r.w, "so they are directly comparable with each other. Because there is no")
+	fmt.Fprintln(r.w, "guarantee the network server's clock is NTP-synced with this machine, NS")
+	fmt.Fprintln(r.w, "and local timestamps are never subtracted from one another below. The")
+	fmt.Fprintln(r.w, "actual instant the gateway received the LoRa radio frame can't be observed")
+	fmt.Fprintln(r.w, "on this machine's clock, so **Est. Gateway Rx** estimates it instead, as")
+	fmt.Fprintln(r.w, "`gatewayTopicArrival - airTime`, where airTime is calculated from the")
+	fmt.Fprintln(r.w, "LoRaWAN PHY parameters (spreading factor, bandwidth, actual payload size")
+	fmt.Fprintln(r.w, "per uplink) rather than measured.")
 	fmt.Fprintln(r.w)
 	for _, k := range keys {
 		fmt.Fprintf(r.w, "- **%s:** %s\n", k, meta[k])
@@ -39,8 +54,8 @@ func (r *Reporter) WriteHeader(meta map[string]string, keys []string) {
 	fmt.Fprintln(r.w)
 	fmt.Fprintln(r.w, "## Per-uplink measurements")
 	fmt.Fprintln(r.w)
-	fmt.Fprintln(r.w, "| Seq | FCnt | Gateway Rx | Gateway Topic Arrival | App Processed | App Topic Arrival | End User Arrival | L1 gw→gwTopic (ns) | L2 gw→appProcessed (ns) | L3 appProcessed→appTopic (ns) | L4 appTopic→endUser (ns) | Total gw→endUser (ns) | Order |")
-	fmt.Fprintln(r.w, "|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+	fmt.Fprintln(r.w, "| Seq | FCnt | PHY size (B) | Air time (ns) | Est. Gateway Rx (local, calc.) | Gateway Topic Arrival (local) | App Topic Arrival (local) | End User Arrival (local) | NS Gateway Rx (nsTime) | NS App Processed (time) | L_raw→processed (ns) | L_processed→endUser (ns) | NS processing (ns) | Total est.gwRx→endUser (ns) | Order |")
+	fmt.Fprintln(r.w, "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 }
 
 func (r *Reporter) Emit(rec *Record) {
@@ -52,18 +67,20 @@ func (r *Reporter) Emit(rec *Record) {
 		order = "OUT OF ORDER: " + orderDetail
 	}
 
-	fmt.Fprintf(r.w, "| %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n",
+	fmt.Fprintf(r.w, "| %d | %s | %d | %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n",
 		rec.Seq,
 		fcntStr(rec.FCnt),
-		timeStr(rec.GatewayRxTime),
+		rec.PHYPayloadBytes,
+		rec.AirTime.Nanoseconds(),
+		timeStr(rec.EstimatedGatewayRxTime),
 		timeStr(rec.GatewayTopicArrival),
-		timeStr(rec.AppProcessedTime),
 		timeStr(rec.AppTopicArrival),
 		timeStr(rec.EndUserArrival),
-		durStr(rec.GatewayToTopic()),
-		durStr(rec.GatewayToAppProcessed()),
-		durStr(rec.AppProcessedToTopic()),
-		durStr(rec.AppTopicToEndUser()),
+		timeStr(rec.NSGatewayRxTime),
+		timeStr(rec.NSAppProcessedTime),
+		durStr(rec.RawTopicToProcessedTopic()),
+		durStr(rec.ProcessedTopicToEndUser()),
+		durStr(rec.NSProcessingDuration()),
 		durStr(rec.EndToEnd()),
 		order,
 	)
@@ -96,11 +113,10 @@ func (r *Reporter) WriteSummary() {
 		get  func(*Record) (time.Duration, bool)
 	}
 	segments := []segment{
-		{"L1 gateway-rx → gateway-topic-arrival", (*Record).GatewayToTopic},
-		{"L2 gateway-rx → app-processed", (*Record).GatewayToAppProcessed},
-		{"L3 app-processed → app-topic-arrival", (*Record).AppProcessedToTopic},
-		{"L4 app-topic-arrival → end-user-arrival", (*Record).AppTopicToEndUser},
-		{"total gateway-rx → end-user-arrival", (*Record).EndToEnd},
+		{"NS processing (ns.gatewayRx → ns.appProcessed; NS clock only)", (*Record).NSProcessingDuration},
+		{"L_raw→processed (local.gatewayTopicArrival → local.appTopicArrival)", (*Record).RawTopicToProcessedTopic},
+		{"L_processed→endUser (local.appTopicArrival → local.endUserArrival)", (*Record).ProcessedTopicToEndUser},
+		{"Total (est.gatewayRx → local.endUserArrival)", (*Record).EndToEnd},
 	}
 
 	fmt.Fprintln(r.w, "| Segment | Count | Min (ns) | Avg (ns) | Max (ns) |")

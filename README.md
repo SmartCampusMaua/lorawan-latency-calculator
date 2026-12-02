@@ -15,10 +15,10 @@ message as it arrives:
    decoded.
 2. **`application/<applicationID>/device/<devEUI>/event/up`** on the same
    broker — the decoded device uplink event. Two timestamps are pulled out
-   of its JSON payload: `rxInfo[0].nsTime` (when the network server recorded
-   the gateway's reception) and `time` (when ChirpStack finished
-   processing/decoding the uplink). The message's own arrival time is also
-   recorded.
+   of its JSON payload: `rxInfo[0].nsTime` and `time` (see "Two clock
+   domains" below). The message's own arrival time is also recorded, and
+   its `data` field's length is used to estimate the frame's LoRa
+   time-on-air.
 3. **A topic on a second broker** (`mqtt.maua.br` by default) that the final
    application/dashboard subscribes to for the decoded message. Only the
    arrival time is used here too.
@@ -29,15 +29,38 @@ message on topic 1 pairs with the first message on topic 2, and so on) —
 there's no need to decode and cross-match payload content to know which
 message belongs to which uplink.
 
-For every paired uplink the tool computes, in nanoseconds:
+### Two clock domains
 
-| Segment | From → To |
-|---|---|
-| L1 | gateway reception (`rxInfo[0].nsTime`) → raw event arrives on gateway topic |
-| L2 | gateway reception → ChirpStack finishes processing (`time`) |
-| L3 | ChirpStack finishes processing → decoded event arrives on application topic |
-| L4 | decoded event on application topic → decoded event arrives on end-user topic |
-| total | gateway reception → end-user arrival (end to end) |
+`rxInfo[0].nsTime` and the application event's `time` field are both
+timestamps written by the **network server's own clock**. The three MQTT
+arrival timestamps this tool records are all written by **this machine's
+clock**, in a single process, while it's subscribed to all three topics in
+parallel — which is exactly what makes them trustworthy against each other:
+there's only one clock involved, and the pipeline is inherently causal (a
+message on topic 2 can't arrive here before the topic 1 message that
+preceded it caused it).
+
+The network server's clock is a different story: there's no guarantee it's
+NTP-synced with the machine running this tool, so subtracting an NS-clock
+timestamp from a local-clock timestamp can produce latencies that are
+inflated, deflated, or even negative purely from clock skew — not anything
+that actually happened on the network. So this tool never does that
+subtraction. It only computes durations within a single clock domain:
+
+| Segment | Clock domain | From → To |
+|---|---|---|
+| NS processing | NS clock only | `rxInfo[0].nsTime` → `time` (the network server's own reported processing time) |
+| L_raw→processed | local clock only | raw event arrives on gateway topic → decoded event arrives on application topic |
+| L_processed→endUser | local clock only | decoded event on application topic → decoded event arrives on end-user topic |
+| Total | local clock only | estimated gateway reception (see below) → end-user arrival |
+
+The one thing none of these clocks can give us directly is the actual
+instant the gateway received the radio frame, anchored to *our* clock. So
+instead of trusting the NS's `rxInfo[0].nsTime` for that, this tool
+estimates it: `gatewayTopicArrival - timeOnAir`, where `timeOnAir` is
+calculated from the LoRa PHY parameters (`spreadingFactor`, `bandwidthHz`,
+and the actual payload size of that uplink) rather than measured. AU915 DR5
+— this device's data rate — is SF7 at 125 kHz.
 
 ## Requirements
 
@@ -99,6 +122,8 @@ devEUI: f8033201000385fa
 gatewayEUI: f803320354bd0000
 applicationID: a7d603f2-3de4-4516-82f5-3323a3a80467
 gatewayTopicPrefix: au915_0
+spreadingFactor: 7
+bandwidthHz: 125000
 durationMinutes: 30
 packetCount: 0
 outputFile: latency-report.md
@@ -199,37 +224,43 @@ text if you just want to grep it. It has three parts:
 
 - **Run metadata**: devEUI, gatewayEUI, applicationID, brokers/topics used,
   start time, planned duration/packet limit.
-- **One row per uplink observed**, with all five timestamps and the four
-  latency segments plus the end-to-end total, all in nanoseconds. Any uplink
-  still missing a later stage when the run ends (e.g. it never reached the
-  end-user topic) is listed with `N/A` for the missing fields, excluded
-  from the summary averages.
+- **One row per uplink observed**: the PHY payload size and calculated air
+  time, the estimated gateway-reception instant, all three local-clock
+  arrival timestamps, the two NS-clock timestamps (for reference), and the
+  four latency segments from the table above, all in nanoseconds. Any
+  uplink still missing a later stage when the run ends (e.g. it never
+  reached the end-user topic) is listed with `N/A` for the missing fields,
+  excluded from the summary averages.
 - **A summary table**: count, min, average, and max for each segment,
   computed over fully-complete records, plus a count of records flagged
   with an ordering anomaly (see below).
 
 ### Timezone
 
-Every timestamp in the report — whether it came from this machine's clock
-(the topic 1 and end-user arrival times) or was parsed out of a payload
-(`rxInfo[0].nsTime`, `time`) — is converted to a fixed `America/Sao_Paulo`
-(UTC-3) offset before being printed, so all five columns are always
-directly comparable at a glance regardless of what timezone the source
-clock was in. This only affects display: the latency math is always done
-on the underlying instants, never on the formatted strings.
+Every timestamp in the report — local-clock or NS-clock — is converted to a
+fixed `America/Sao_Paulo` (UTC-3) offset before being printed, so every
+column is directly comparable at a glance regardless of what timezone the
+source clock was in. This only affects display: the latency math is always
+done on the underlying instants, never on the formatted strings.
 
 ### Ordering check
 
-Each row's **Order** column sanity-checks that the record's timestamps
-move forward through the causal chain
-`gatewayRx → appProcessed → appTopicArrival → endUserArrival`
-(plus `gatewayRx → gatewayTopicArrival`). It reads `OK` normally; if any
-stage timestamps earlier than the one before it, it reads
-`OUT OF ORDER: <stage> -> <stage>` naming the violated step. This almost
-always means clock skew between the machines involved (the network server,
-the broker hosts, and the machine running this tool) rather than a real
-causality break — worth checking NTP sync on those hosts if you see it
-often.
+Each row's **Order** column sanity-checks that timestamps are monotonic
+*within* each clock domain — never across them (see "Two clock domains"
+above):
+
+- NS clock: `rxInfo[0].nsTime → time` should never go backwards.
+- Local clock: `gatewayTopicArrival → appTopicArrival → endUserArrival`
+  should never go backwards.
+
+It reads `OK` normally; if a stage timestamps earlier than the one before
+it in the same domain, it reads `OUT OF ORDER: <stage> -> <stage>` naming
+the violated step. Because this only ever compares timestamps written by
+the same clock, in a causally-ordered pipeline, a violation here is a
+genuine anomaly worth investigating (e.g. MQTT messages delivered out of
+order, or the network server itself reporting processing finishing before
+the uplink arrived) — not clock skew, which this design rules out by
+construction.
 
 ## Notes on assumptions
 

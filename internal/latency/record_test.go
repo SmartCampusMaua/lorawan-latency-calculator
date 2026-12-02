@@ -9,44 +9,67 @@ func TestCheckOrder(t *testing.T) {
 	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 
 	inOrder := &Record{
-		GatewayRxTime:       base,
-		GatewayTopicArrival: base.Add(10 * time.Millisecond),
-		AppProcessedTime:    base.Add(50 * time.Millisecond),
-		AppTopicArrival:     base.Add(60 * time.Millisecond),
-		EndUserArrival:      base.Add(200 * time.Millisecond),
+		NSGatewayRxTime:        base,
+		NSAppProcessedTime:     base.Add(5 * time.Millisecond),
+		GatewayTopicArrival:    base.Add(10 * time.Millisecond),
+		AppTopicArrival:        base.Add(60 * time.Millisecond),
+		EndUserArrival:         base.Add(200 * time.Millisecond),
+		EstimatedGatewayRxTime: base,
 	}
 	if ok, detail := inOrder.CheckOrder(); !ok {
 		t.Fatalf("expected in-order record to pass, got detail %q", detail)
 	}
 
-	appProcessedBeforeGatewayRx := &Record{
-		GatewayRxTime:       base,
+	nsReversed := &Record{
+		NSGatewayRxTime:     base,
+		NSAppProcessedTime:  base.Add(-5 * time.Millisecond), // NS clock: processed before its own gatewayRx
 		GatewayTopicArrival: base.Add(10 * time.Millisecond),
-		AppProcessedTime:    base.Add(-5 * time.Millisecond), // clock skew: before gateway rx
 		AppTopicArrival:     base.Add(60 * time.Millisecond),
 		EndUserArrival:      base.Add(200 * time.Millisecond),
 	}
-	if ok, _ := appProcessedBeforeGatewayRx.CheckOrder(); ok {
-		t.Fatalf("expected appProcessed-before-gatewayRx record to fail the order check")
+	if ok, _ := nsReversed.CheckOrder(); ok {
+		t.Fatalf("expected NS-domain reversal to fail the order check")
 	}
 
-	endUserBeforeAppTopic := &Record{
-		GatewayRxTime:       base,
+	localReversed := &Record{
+		NSGatewayRxTime:     base,
+		NSAppProcessedTime:  base.Add(5 * time.Millisecond),
 		GatewayTopicArrival: base.Add(10 * time.Millisecond),
-		AppProcessedTime:    base.Add(50 * time.Millisecond),
 		AppTopicArrival:     base.Add(60 * time.Millisecond),
-		EndUserArrival:      base.Add(30 * time.Millisecond), // before appTopicArrival
+		EndUserArrival:      base.Add(30 * time.Millisecond), // local clock: before appTopicArrival
 	}
-	if ok, _ := endUserBeforeAppTopic.CheckOrder(); ok {
-		t.Fatalf("expected endUser-before-appTopic record to fail the order check")
+	if ok, _ := localReversed.CheckOrder(); ok {
+		t.Fatalf("expected local-domain reversal to fail the order check")
 	}
 
+	// A record where only the NS timestamps and a local gateway-topic
+	// arrival have been observed so far (no app-topic/end-user arrival
+	// yet) should still pass: there's nothing to compare across what
+	// hasn't happened.
 	partial := &Record{
-		GatewayRxTime:    base,
-		AppProcessedTime: base.Add(50 * time.Millisecond),
-		// AppTopicArrival and EndUserArrival not yet observed.
+		NSGatewayRxTime:     base,
+		NSAppProcessedTime:  base.Add(5 * time.Millisecond),
+		GatewayTopicArrival: base.Add(10 * time.Millisecond),
 	}
 	if ok, detail := partial.CheckOrder(); !ok {
 		t.Fatalf("expected partial record with no violations to pass, got detail %q", detail)
+	}
+}
+
+func TestCheckOrderNeverComparesClockDomains(t *testing.T) {
+	// NS clock running far ahead of local clock (large skew) must not be
+	// flagged: the two domains are never compared.
+	nsNow := time.Date(2026, 1, 1, 12, 0, 10, 0, time.UTC) // "ahead" by 10s
+	localNow := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+
+	rec := &Record{
+		NSGatewayRxTime:     nsNow,
+		NSAppProcessedTime:  nsNow.Add(5 * time.Millisecond),
+		GatewayTopicArrival: localNow,
+		AppTopicArrival:     localNow.Add(10 * time.Millisecond),
+		EndUserArrival:      localNow.Add(50 * time.Millisecond),
+	}
+	if ok, detail := rec.CheckOrder(); !ok {
+		t.Fatalf("expected cross-domain skew to be ignored by CheckOrder, got detail %q", detail)
 	}
 }

@@ -34,6 +34,14 @@ type Config struct {
 	// "au915_0/gateway/<gatewayEUI>/event/up".
 	GatewayTopicPrefix string `yaml:"gatewayTopicPrefix"`
 
+	// SpreadingFactor and BandwidthHz describe the LoRa PHY settings the
+	// device actually transmits with. They're used only to calculate the
+	// frame's time-on-air, which anchors the (otherwise unmeasurable on
+	// this machine's clock) gateway-reception estimate. AU915 DR5 is
+	// SF7 at 125 kHz.
+	SpreadingFactor int     `yaml:"spreadingFactor"`
+	BandwidthHz     float64 `yaml:"bandwidthHz"`
+
 	// DurationMinutes and PacketCount are both stop conditions for the run;
 	// whichever is reached first wins. Either may be set to 0 to disable it
 	// (leaving the other as the sole stop condition). At least one must be
@@ -62,6 +70,8 @@ func Default() Config {
 	c.GatewayEUI = "f803320354bd0000"
 	c.ApplicationID = "a7d603f2-3de4-4516-82f5-3323a3a80467"
 	c.GatewayTopicPrefix = "au915_0"
+	c.SpreadingFactor = 7
+	c.BandwidthHz = 125000
 	c.DurationMinutes = 30
 	c.OutputFile = "latency-report.md"
 	c.NetworkServer.Host = "networkserver2.maua.br"
@@ -121,6 +131,10 @@ func (c Config) Validate() error {
 		return fmt.Errorf("applicationID is required")
 	case c.GatewayTopicPrefix == "":
 		return fmt.Errorf("gatewayTopicPrefix is required")
+	case c.SpreadingFactor < 7 || c.SpreadingFactor > 12:
+		return fmt.Errorf("spreadingFactor must be between 7 and 12")
+	case c.BandwidthHz <= 0:
+		return fmt.Errorf("bandwidthHz must be > 0")
 	case c.NetworkServer.Host == "":
 		return fmt.Errorf("networkServer.host is required")
 	case c.EndUser.Host == "":

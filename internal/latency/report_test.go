@@ -13,12 +13,15 @@ func TestReportNormalizesTimezoneAndFlagsOrder(t *testing.T) {
 
 	utcTime := time.Date(2026, 6, 15, 18, 30, 0, 0, time.UTC) // 15:30 in -03:00
 	rec := &Record{
-		Seq:                 1,
-		GatewayRxTime:       utcTime,
-		GatewayTopicArrival: utcTime.Add(10 * time.Millisecond),
-		AppProcessedTime:    utcTime.Add(50 * time.Millisecond),
-		AppTopicArrival:     utcTime.Add(60 * time.Millisecond),
-		EndUserArrival:      utcTime.Add(200 * time.Millisecond),
+		Seq:                    1,
+		PHYPayloadBytes:        13,
+		AirTime:                46336 * time.Microsecond,
+		NSGatewayRxTime:        utcTime,
+		NSAppProcessedTime:     utcTime.Add(5 * time.Millisecond),
+		GatewayTopicArrival:    utcTime.Add(10 * time.Millisecond),
+		AppTopicArrival:        utcTime.Add(60 * time.Millisecond),
+		EndUserArrival:         utcTime.Add(200 * time.Millisecond),
+		EstimatedGatewayRxTime: utcTime.Add(10*time.Millisecond - 46336*time.Microsecond),
 	}
 	r.Emit(rec)
 	r.WriteSummary()
@@ -46,11 +49,11 @@ func TestReportFlagsOutOfOrderRecord(t *testing.T) {
 	base := time.Now()
 	rec := &Record{
 		Seq:                 1,
-		GatewayRxTime:       base,
+		NSGatewayRxTime:     base,
+		NSAppProcessedTime:  base.Add(5 * time.Millisecond),
 		GatewayTopicArrival: base.Add(10 * time.Millisecond),
-		AppProcessedTime:    base.Add(50 * time.Millisecond),
 		AppTopicArrival:     base.Add(60 * time.Millisecond),
-		EndUserArrival:      base.Add(30 * time.Millisecond), // clock skew: before appTopicArrival
+		EndUserArrival:      base.Add(30 * time.Millisecond), // local clock skew: before appTopicArrival
 	}
 	r.Emit(rec)
 	r.WriteSummary()

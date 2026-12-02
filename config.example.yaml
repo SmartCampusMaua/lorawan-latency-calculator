@@ -9,6 +9,13 @@ applicationID: a7d603f2-3de4-4516-82f5-3323a3a80467
 # e.g. "au915_0" in "au915_0/gateway/<gatewayEUI>/event/up".
 gatewayTopicPrefix: au915_0
 
+# The LoRa PHY settings the device actually transmits with. Used only to
+# calculate the frame's time-on-air, which anchors the gateway-reception
+# estimate onto this machine's clock (see README.md). AU915 DR5 = SF7 @
+# 125 kHz, which is what this device uses.
+spreadingFactor: 7
+bandwidthHz: 125000
+
 # Stop conditions: whichever is reached first ends the run. Set either one
 # to 0 to disable it and rely solely on the other (at least one must be > 0).
 durationMinutes: 30

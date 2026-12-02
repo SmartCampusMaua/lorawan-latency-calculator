@@ -1,10 +1,13 @@
 package latency
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"log"
 	"sync"
 	"time"
+
+	"github.com/SmartCampusMaua/lorawan-latency-calculator/internal/lorawan"
 )
 
 // uplinkEvent is the subset of the ChirpStack application "up" event we
@@ -12,6 +15,7 @@ import (
 type uplinkEvent struct {
 	Time       string  `json:"time"`
 	FCnt       *uint32 `json:"fCnt"`
+	Data       string  `json:"data"` // base64 FRMPayload, used only to size-estimate time-on-air
 	DeviceInfo struct {
 		DevEUI string `json:"devEui"`
 	} `json:"deviceInfo"`
@@ -29,8 +33,10 @@ type uplinkEvent struct {
 // stream, so events are paired strictly in arrival order (FIFO) rather than
 // by matching payload content.
 type Collector struct {
-	devEUI string
-	sink   Sink
+	devEUI          string
+	spreadingFactor int
+	bandwidthHz     float64
+	sink            Sink
 
 	mu              sync.Mutex
 	nextSeq         int
@@ -44,8 +50,8 @@ type Sink interface {
 	Emit(r *Record)
 }
 
-func NewCollector(devEUI string, sink Sink) *Collector {
-	return &Collector{devEUI: devEUI, sink: sink}
+func NewCollector(devEUI string, spreadingFactor int, bandwidthHz float64, sink Sink) *Collector {
+	return &Collector{devEUI: devEUI, spreadingFactor: spreadingFactor, bandwidthHz: bandwidthHz, sink: sink}
 }
 
 // OnGatewayTopicMessage records the arrival of a raw uplink event on the
@@ -60,8 +66,10 @@ func (c *Collector) OnGatewayTopicMessage() {
 }
 
 // OnApplicationTopicMessage records the arrival of the decoded device
-// uplink event, parses the gateway-reception and processing timestamps out
-// of it, and pairs it with the oldest unmatched gateway-topic arrival.
+// uplink event, parses the network-server-clock timestamps out of it,
+// estimates the frame's LoRa time-on-air to anchor a gateway-reception
+// estimate onto the local clock, and pairs the record with the oldest
+// unmatched gateway-topic arrival.
 func (c *Collector) OnApplicationTopicMessage(payload []byte) {
 	t2 := time.Now()
 
@@ -80,32 +88,46 @@ func (c *Collector) OnApplicationTopicMessage(payload []byte) {
 		return
 	}
 
-	appProcessed, err := time.Parse(time.RFC3339Nano, ev.Time)
+	nsAppProcessed, err := time.Parse(time.RFC3339Nano, ev.Time)
 	if err != nil {
 		log.Printf("application event: invalid time %q: %v", ev.Time, err)
 		return
 	}
-	gatewayRx, err := time.Parse(time.RFC3339Nano, ev.RxInfo[0].NsTime)
+	nsGatewayRx, err := time.Parse(time.RFC3339Nano, ev.RxInfo[0].NsTime)
 	if err != nil {
 		log.Printf("application event: invalid rxInfo[0].nsTime %q: %v", ev.RxInfo[0].NsTime, err)
 		return
 	}
+
+	frmPayloadLen := 0
+	if ev.Data != "" {
+		if decoded, err := base64.StdEncoding.DecodeString(ev.Data); err != nil {
+			log.Printf("application event seq: invalid base64 in data field, assuming empty FRMPayload for time-on-air: %v", err)
+		} else {
+			frmPayloadLen = len(decoded)
+		}
+	}
+	phyPayloadBytes := lorawan.HeaderOverheadBytes + frmPayloadLen
+	airTime := lorawan.TimeOnAir(c.spreadingFactor, c.bandwidthHz, phyPayloadBytes)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	c.nextSeq++
 	rec := &Record{
-		Seq:              c.nextSeq,
-		FCnt:             ev.FCnt,
-		GatewayEUI:       ev.RxInfo[0].GatewayID,
-		GatewayRxTime:    gatewayRx,
-		AppProcessedTime: appProcessed,
-		AppTopicArrival:  t2,
+		Seq:                c.nextSeq,
+		FCnt:               ev.FCnt,
+		GatewayEUI:         ev.RxInfo[0].GatewayID,
+		PHYPayloadBytes:    phyPayloadBytes,
+		AirTime:            airTime,
+		NSGatewayRxTime:    nsGatewayRx,
+		NSAppProcessedTime: nsAppProcessed,
+		AppTopicArrival:    t2,
 	}
 	if len(c.gatewayArrivals) > 0 {
 		rec.GatewayTopicArrival = c.gatewayArrivals[0]
 		c.gatewayArrivals = c.gatewayArrivals[1:]
+		rec.EstimatedGatewayRxTime = rec.GatewayTopicArrival.Add(-airTime)
 	} else {
 		log.Printf("application event seq %d: no pending gateway-topic arrival to pair with", rec.Seq)
 	}

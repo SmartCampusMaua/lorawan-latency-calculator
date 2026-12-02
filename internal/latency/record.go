@@ -9,61 +9,81 @@ import (
 	"time"
 )
 
-// Record holds the timestamps for one uplink as it moves through the chain:
+// Record holds the timestamps for one uplink as it moves through the
+// chain, split into two clock domains that must never be subtracted from
+// one another:
 //
-//  1. GatewayRxTime      - rxInfo[0].nsTime from the application event; the
-//     network server's record of when the gateway received the LoRa frame.
-//  2. GatewayTopicArrival - when the raw uplink event message arrived on the
-//     network server's gateway MQTT topic (timestamp of arrival, not derived
-//     from the payload).
-//  3. AppProcessedTime   - the "time" field from the application event
-//     payload; when ChirpStack finished processing/decoding the uplink.
-//  4. AppTopicArrival    - when the application (device) event message
-//     arrived on the network server's application MQTT topic.
-//  5. EndUserArrival     - when the decoded message arrived on the end-user
-//     broker's topic (timestamp of arrival, not derived from the payload).
+//   - NS clock domain (NSGatewayRxTime, NSAppProcessedTime): both stamped
+//     by the network server's own clock. Their difference is meaningful
+//     (it's the NS's own reported processing time), but neither is
+//     comparable to anything in the local domain below unless the network
+//     server's clock happens to be NTP-synced with this machine -- which
+//     this tool has no way to verify.
+//   - Local clock domain (GatewayTopicArrival, AppTopicArrival,
+//     EndUserArrival): all three are timestamped by this process, on this
+//     machine's single clock, while subscribed to all three MQTT topics in
+//     parallel. They are directly comparable with each other.
+//
+// Because the true gateway-reception instant can only be observed through
+// the (untrusted-for-cross-comparison) NS clock, EstimatedGatewayRxTime
+// anchors it onto the local clock instead: GatewayTopicArrival minus the
+// calculated LoRa time-on-air for the frame. It's a physics-based
+// estimate, not a direct measurement.
 type Record struct {
 	Seq        int
 	FCnt       *uint32
 	GatewayEUI string
 
-	GatewayRxTime       time.Time
+	PHYPayloadBytes int
+	AirTime         time.Duration
+
+	NSGatewayRxTime    time.Time // rxInfo[0].nsTime
+	NSAppProcessedTime time.Time // "time" field
+
 	GatewayTopicArrival time.Time
-	AppProcessedTime    time.Time
 	AppTopicArrival     time.Time
 	EndUserArrival      time.Time
+
+	EstimatedGatewayRxTime time.Time
 }
 
 // Complete reports whether every stage of the chain was observed.
 func (r *Record) Complete() bool {
-	return !r.GatewayRxTime.IsZero() &&
+	return !r.NSGatewayRxTime.IsZero() &&
+		!r.NSAppProcessedTime.IsZero() &&
 		!r.GatewayTopicArrival.IsZero() &&
-		!r.AppProcessedTime.IsZero() &&
 		!r.AppTopicArrival.IsZero() &&
 		!r.EndUserArrival.IsZero()
 }
 
-// Segment latencies, in nanoseconds. A zero timestamp on either end makes
-// the segment undefined; callers should check the corresponding ok bool.
-
-func (r *Record) GatewayToTopic() (time.Duration, bool) {
-	return diff(r.GatewayTopicArrival, r.GatewayRxTime)
+// NSProcessingDuration is how long the network server itself reports it
+// took to process the uplink (NSAppProcessedTime - NSGatewayRxTime). Both
+// ends are the NS's own clock, so this is valid regardless of any skew
+// between the NS and this machine.
+func (r *Record) NSProcessingDuration() (time.Duration, bool) {
+	return diff(r.NSAppProcessedTime, r.NSGatewayRxTime)
 }
 
-func (r *Record) GatewayToAppProcessed() (time.Duration, bool) {
-	return diff(r.AppProcessedTime, r.GatewayRxTime)
+// RawTopicToProcessedTopic is how long it took, as observed on this
+// machine's single clock, between the raw gateway event and the decoded
+// application event showing up on the network server's two MQTT topics.
+func (r *Record) RawTopicToProcessedTopic() (time.Duration, bool) {
+	return diff(r.AppTopicArrival, r.GatewayTopicArrival)
 }
 
-func (r *Record) AppProcessedToTopic() (time.Duration, bool) {
-	return diff(r.AppTopicArrival, r.AppProcessedTime)
-}
-
-func (r *Record) AppTopicToEndUser() (time.Duration, bool) {
+// ProcessedTopicToEndUser is how long it took, as observed on this
+// machine's single clock, between the decoded application event and its
+// arrival on the end-user topic.
+func (r *Record) ProcessedTopicToEndUser() (time.Duration, bool) {
 	return diff(r.EndUserArrival, r.AppTopicArrival)
 }
 
+// EndToEnd is the full pipeline latency, from the physics-estimated
+// gateway-reception instant to the end-user's arrival, entirely on the
+// local clock (EstimatedGatewayRxTime is itself derived from a local-clock
+// timestamp).
 func (r *Record) EndToEnd() (time.Duration, bool) {
-	return diff(r.EndUserArrival, r.GatewayRxTime)
+	return diff(r.EndUserArrival, r.EstimatedGatewayRxTime)
 }
 
 func diff(end, start time.Time) (time.Duration, bool) {
@@ -73,45 +93,24 @@ func diff(end, start time.Time) (time.Duration, bool) {
 	return end.Sub(start), true
 }
 
-// orderedStages lists the causal chain a well-formed record should follow:
-// each stage should not time-stamp before the one preceding it. Gaps
-// (zero timestamps) are skipped rather than flagged. A violation usually
-// means clock skew between the machines involved rather than a real
-// causality break.
-var orderedStages = []struct {
-	name string
-	get  func(*Record) time.Time
-}{
-	{"gatewayRx", func(r *Record) time.Time { return r.GatewayRxTime }},
-	{"appProcessed", func(r *Record) time.Time { return r.AppProcessedTime }},
-	{"appTopicArrival", func(r *Record) time.Time { return r.AppTopicArrival }},
-	{"endUserArrival", func(r *Record) time.Time { return r.EndUserArrival }},
-}
-
-// CheckOrder reports whether this record's timestamps are monotonically
-// non-decreasing along the causal chain gatewayRx -> appProcessed ->
-// appTopicArrival -> endUserArrival. GatewayTopicArrival is a side
-// measurement off gatewayRx (not part of this chain) and is checked
-// separately. ok is true when no violation was found (including when there
-// isn't enough data to check). detail describes any violation found.
+// CheckOrder reports whether this record's timestamps are monotonic within
+// each clock domain. It deliberately never compares the NS clock domain
+// against the local clock domain: those two are not known to be
+// synchronized, so an apparent "reversal" between them would be clock skew,
+// not a real anomaly. A genuine violation here means either MQTT messages
+// were delivered out of the normal pipeline order, or the network server
+// itself reported processing finishing before the uplink arrived.
 func (r *Record) CheckOrder() (ok bool, detail string) {
 	var problems []string
 
-	var prevName string
-	var prev time.Time
-	for _, stage := range orderedStages {
-		t := stage.get(r)
-		if t.IsZero() {
-			continue
-		}
-		if !prev.IsZero() && t.Before(prev) {
-			problems = append(problems, prevName+" -> "+stage.name)
-		}
-		prev, prevName = t, stage.name
+	if !r.NSGatewayRxTime.IsZero() && !r.NSAppProcessedTime.IsZero() && r.NSAppProcessedTime.Before(r.NSGatewayRxTime) {
+		problems = append(problems, "ns.gatewayRx -> ns.appProcessed")
 	}
-
-	if !r.GatewayRxTime.IsZero() && !r.GatewayTopicArrival.IsZero() && r.GatewayTopicArrival.Before(r.GatewayRxTime) {
-		problems = append(problems, "gatewayRx -> gatewayTopicArrival")
+	if !r.GatewayTopicArrival.IsZero() && !r.AppTopicArrival.IsZero() && r.AppTopicArrival.Before(r.GatewayTopicArrival) {
+		problems = append(problems, "local.gatewayTopicArrival -> local.appTopicArrival")
+	}
+	if !r.AppTopicArrival.IsZero() && !r.EndUserArrival.IsZero() && r.EndUserArrival.Before(r.AppTopicArrival) {
+		problems = append(problems, "local.appTopicArrival -> local.endUserArrival")
 	}
 
 	if len(problems) == 0 {

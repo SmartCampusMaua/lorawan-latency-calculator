@@ -79,7 +79,7 @@ func runSession(cfg config.Config) error {
 
 	reporter := latency.NewReporter(reportFile)
 	sink := latency.NewCountingSink(reporter, cfg.PacketCount)
-	collector := latency.NewCollector(cfg.DevEUI, sink)
+	collector := latency.NewCollector(cfg.DevEUI, cfg.SpreadingFactor, cfg.BandwidthHz, sink)
 
 	gatewayTopic := cfg.GatewayTopic()
 	appTopic := cfg.ApplicationTopic()
