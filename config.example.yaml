@@ -1,0 +1,26 @@
+# Copy this file to config.yaml and adjust as needed.
+# Any field can also be overridden with a CLI flag; see README.md.
+
+devEUI: f8033201000385fa
+gatewayEUI: f803320354bd0000
+applicationID: a7d603f2-3de4-4516-82f5-3323a3a80467
+
+# Region/tenant prefix ChirpStack's gateway bridge uses in its MQTT topics,
+# e.g. "au915_0" in "au915_0/gateway/<gatewayEUI>/event/up".
+gatewayTopicPrefix: au915_0
+
+durationMinutes: 30
+outputFile: latency-report.txt
+
+networkServer:
+  host: networkserver2.maua.br
+  port: 1883
+  # username: ""
+  # password: ""
+
+endUser:
+  host: mqtt.maua.br
+  port: 1883
+  # username: ""
+  # password: ""
+  topic: "device/f8033201000385fa/telemetry"

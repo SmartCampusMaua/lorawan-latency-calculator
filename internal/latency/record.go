@@ -1,0 +1,71 @@
+// Package latency correlates MQTT message events across the ChirpStack
+// network-server broker and the end-user broker into per-uplink latency
+// records, assuming a single device behind a single gateway so messages on
+// each topic can be paired strictly in arrival order.
+package latency
+
+import "time"
+
+// Record holds the timestamps for one uplink as it moves through the chain:
+//
+//  1. GatewayRxTime      - rxInfo[0].nsTime from the application event; the
+//     network server's record of when the gateway received the LoRa frame.
+//  2. GatewayTopicArrival - when the raw uplink event message arrived on the
+//     network server's gateway MQTT topic (timestamp of arrival, not derived
+//     from the payload).
+//  3. AppProcessedTime   - the "time" field from the application event
+//     payload; when ChirpStack finished processing/decoding the uplink.
+//  4. AppTopicArrival    - when the application (device) event message
+//     arrived on the network server's application MQTT topic.
+//  5. EndUserArrival     - when the decoded message arrived on the end-user
+//     broker's topic (timestamp of arrival, not derived from the payload).
+type Record struct {
+	Seq        int
+	FCnt       *uint32
+	GatewayEUI string
+
+	GatewayRxTime       time.Time
+	GatewayTopicArrival time.Time
+	AppProcessedTime    time.Time
+	AppTopicArrival     time.Time
+	EndUserArrival      time.Time
+}
+
+// Complete reports whether every stage of the chain was observed.
+func (r *Record) Complete() bool {
+	return !r.GatewayRxTime.IsZero() &&
+		!r.GatewayTopicArrival.IsZero() &&
+		!r.AppProcessedTime.IsZero() &&
+		!r.AppTopicArrival.IsZero() &&
+		!r.EndUserArrival.IsZero()
+}
+
+// Segment latencies, in nanoseconds. A zero timestamp on either end makes
+// the segment undefined; callers should check the corresponding ok bool.
+
+func (r *Record) GatewayToTopic() (time.Duration, bool) {
+	return diff(r.GatewayTopicArrival, r.GatewayRxTime)
+}
+
+func (r *Record) GatewayToAppProcessed() (time.Duration, bool) {
+	return diff(r.AppProcessedTime, r.GatewayRxTime)
+}
+
+func (r *Record) AppProcessedToTopic() (time.Duration, bool) {
+	return diff(r.AppTopicArrival, r.AppProcessedTime)
+}
+
+func (r *Record) AppTopicToEndUser() (time.Duration, bool) {
+	return diff(r.EndUserArrival, r.AppTopicArrival)
+}
+
+func (r *Record) EndToEnd() (time.Duration, bool) {
+	return diff(r.EndUserArrival, r.GatewayRxTime)
+}
+
+func diff(end, start time.Time) (time.Duration, bool) {
+	if start.IsZero() || end.IsZero() {
+		return 0, false
+	}
+	return end.Sub(start), true
+}
