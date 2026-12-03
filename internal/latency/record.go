@@ -45,6 +45,30 @@ type Record struct {
 	EndUserArrival      time.Time
 
 	EstimatedGatewayRxTime time.Time
+
+	// FCntNote describes how this uplink's FCnt compares to the previous
+	// application-topic message's FCnt: "first uplink", "sequential (+1)",
+	// "duplicate (same fCnt as previous)", "gap (missed N uplink(s))", or
+	// "out of sequence" (counter went backwards, e.g. a device rejoin).
+	// This can only be checked within the application topic's own stream:
+	// the raw gateway topic and the end-user topic are not parsed for
+	// FCnt, so there's nothing to cross-reference it against there.
+	FCntNote string
+
+	// IntervalSincePrevious is the local-clock gap between this uplink's
+	// AppTopicArrival and the previous application-topic message's, i.e.
+	// how far apart two uplinks were actually observed arriving. Compare
+	// against the device's expected send interval to spot duplicate
+	// deliveries or unexpected extra uplinks. Zero/false for the first
+	// uplink observed in a run.
+	IntervalSincePrevious    time.Duration
+	hasIntervalSincePrevious bool
+}
+
+// IntervalSincePreviousDuration returns IntervalSincePrevious and whether
+// it's defined (false only for the first uplink observed in a run).
+func (r *Record) IntervalSincePreviousDuration() (time.Duration, bool) {
+	return r.IntervalSincePrevious, r.hasIntervalSincePrevious
 }
 
 // Complete reports whether every stage of the chain was observed.

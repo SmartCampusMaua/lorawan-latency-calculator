@@ -3,6 +3,7 @@ package latency
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -42,6 +43,13 @@ type Collector struct {
 	nextSeq         int
 	gatewayArrivals []time.Time // topic1 arrivals awaiting a topic2 match
 	pendingFinal    []*Record   // topic1+topic2 matched, awaiting end-user arrival
+
+	// lastFCnt/lastAppTopicArrival track the previous application-topic
+	// message seen, so each new one can be checked for a duplicate/gap/
+	// out-of-sequence FCnt and have its actual inter-arrival interval
+	// measured against the device's expected send interval.
+	lastFCnt            *uint32
+	lastAppTopicArrival time.Time
 }
 
 // Sink receives finished records: either fully complete, or abandoned at
@@ -123,7 +131,15 @@ func (c *Collector) OnApplicationTopicMessage(payload []byte) {
 		NSGatewayRxTime:    nsGatewayRx,
 		NSAppProcessedTime: nsAppProcessed,
 		AppTopicArrival:    t2,
+		FCntNote:           fcntNote(c.lastFCnt, ev.FCnt),
 	}
+	if !c.lastAppTopicArrival.IsZero() {
+		rec.IntervalSincePrevious = t2.Sub(c.lastAppTopicArrival)
+		rec.hasIntervalSincePrevious = true
+	}
+	c.lastFCnt = ev.FCnt
+	c.lastAppTopicArrival = t2
+
 	if len(c.gatewayArrivals) > 0 {
 		rec.GatewayTopicArrival = c.gatewayArrivals[0]
 		c.gatewayArrivals = c.gatewayArrivals[1:]
@@ -133,6 +149,29 @@ func (c *Collector) OnApplicationTopicMessage(payload []byte) {
 	}
 
 	c.pendingFinal = append(c.pendingFinal, rec)
+}
+
+// fcntNote compares an uplink's FCnt against the previous one observed on
+// the application topic. It can only check within that single topic's
+// stream: the raw gateway topic and the end-user topic aren't parsed for
+// FCnt, so there's nothing there to cross-reference it against.
+func fcntNote(prev, cur *uint32) string {
+	if cur == nil {
+		return "unknown (no fCnt in payload)"
+	}
+	if prev == nil {
+		return "first uplink"
+	}
+	switch {
+	case *cur == *prev:
+		return fmt.Sprintf("duplicate (same fCnt=%d as previous)", *cur)
+	case *cur == *prev+1:
+		return "sequential (+1)"
+	case *cur > *prev+1:
+		return fmt.Sprintf("gap (missed %d uplink(s), prev=%d cur=%d)", *cur-*prev-1, *prev, *cur)
+	default: // *cur < *prev
+		return fmt.Sprintf("out of sequence (prev=%d cur=%d)", *prev, *cur)
+	}
 }
 
 // OnEndUserTopicMessage records the arrival of the decoded message on the

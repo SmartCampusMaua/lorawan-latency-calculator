@@ -224,16 +224,44 @@ text if you just want to grep it. It has three parts:
 
 - **Run metadata**: devEUI, gatewayEUI, applicationID, brokers/topics used,
   start time, planned duration/packet limit.
-- **One row per uplink observed**: the PHY payload size and calculated air
-  time, the estimated gateway-reception instant, all three local-clock
-  arrival timestamps, the two NS-clock timestamps (for reference), and the
-  four latency segments from the table above, all in nanoseconds. Any
-  uplink still missing a later stage when the run ends (e.g. it never
-  reached the end-user topic) is listed with `N/A` for the missing fields,
-  excluded from the summary averages.
-- **A summary table**: count, min, average, and max for each segment,
-  computed over fully-complete records, plus a count of records flagged
-  with an ordering anomaly (see below).
+- **One row per uplink observed**: the FCnt consistency check and measured
+  interval since the previous uplink (see below), the PHY payload size and
+  calculated air time, the estimated gateway-reception instant, all three
+  local-clock arrival timestamps, the two NS-clock timestamps (for
+  reference), and the four latency segments from the table above, all in
+  nanoseconds. Any uplink still missing a later stage when the run ends
+  (e.g. it never reached the end-user topic) is listed with `N/A` for the
+  missing fields, excluded from the summary averages.
+- **A summary table**: count, min, average, p95, p99, max, and standard
+  deviation for each segment (including the inter-arrival interval),
+  computed over fully-complete records, plus counts of ordering and FCnt
+  anomalies (see below).
+
+### FCnt check and inter-arrival interval
+
+Each row's **FCnt Check** column compares that uplink's FCnt against the
+previous one seen *on the application topic*: `first uplink`,
+`sequential (+1)`, `duplicate (same fCnt=N as previous)`,
+`gap (missed N uplink(s), prev=X cur=Y)`, or
+`out of sequence (prev=X cur=Y)` (counter went backwards, e.g. a device
+rejoin). This can only be checked within that one topic's own stream — the
+raw gateway topic and the end-user topic are deliberately not parsed for
+FCnt (see "What it measures" above), so there's nothing there to
+cross-reference it against.
+
+**Interval since prev.** is the actual local-clock gap between this
+uplink's application-topic arrival and the previous one's. If your device
+sends on a fixed schedule (e.g. every 5 minutes) but you're seeing shorter
+gaps in this column, check the FCnt Check column on the same rows:
+
+- `duplicate` FCnt → the same uplink was delivered to MQTT more than once
+  (not a new transmission).
+- `sequential (+1)` with a short gap → the device actually sent an uplink
+  then (e.g. a MAC-command exchange, confirmed-uplink retry, or some other
+  non-periodic event), not a measurement artifact.
+- `gap` → one or more uplinks were sent by the device but never showed up
+  here at all (lost over the air or never forwarded) — this doesn't
+  explain a *short* interval, but matters for interpreting overall cadence.
 
 ### Timezone
 
